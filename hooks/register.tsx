@@ -5,6 +5,11 @@ import type { Limit, Usage } from '../types'
 
 const usage = atom({ plugin: 'usage-band', key: 'usage' } as const, null)
 const now = atom({ plugin: 'usage-band', key: 'now' } as const, 0)
+/** The `resetsAt` of the five-hour window already alerted, so each window alerts once. */
+const alerted = atom({ plugin: 'usage-band', key: 'alerted' } as const, '')
+
+/** Alert threshold on the five-hour window, in percent. */
+const ALERT_AT = 95
 
 // shortcut: TTL fisso di 1 ora (abbonamento); con l'overage o una API key è 5 minuti, da rendere un'opzione se serve.
 const CACHE_TTL_MS = 60 * 60 * 1000
@@ -72,6 +77,18 @@ export const register: Register = on => {
 
   on('session.measure', async ($, e, next) => {
     await save($, e.context, e.rateLimits)
+    const five = e.rateLimits.find(l => l.kind === 'five_hour')
+    const key = five?.resetsAt ?? 'unknown'
+    if (five && five.percentUsed >= ALERT_AT && (await read($, alerted)) !== key) {
+      await update($, alerted, () => key)
+      const text = `Finestra di 5 ore al ${Math.round(five.percentUsed)}% (si azzera ${five.resetsAt ?? '?'}).`
+      // The person: a native notification. The model: a message in this session, read at its next tool round.
+      await $.ui.notify(text, { title: 'usage-band' }).catch(() => undefined)
+      const id = await $.session.id()
+      await $.session
+        .send({ to: { sessionId: id }, text: `[usage-band] ${text} Stop starting work, ask live agents for a handoff and write yours.` })
+        .catch(() => undefined)
+    }
     return next(e)
   })
 
